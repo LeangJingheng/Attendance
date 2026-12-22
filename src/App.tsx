@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CalendarDays, CheckCircle2, CircleAlert, Download, LogOut, Plus, QrCode, RefreshCw, ShieldCheck, Users, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
@@ -65,7 +65,15 @@ export default function App() {
   const [linkStudentId, setLinkStudentId] = useState('')
   const [claimStudentId, setClaimStudentId] = useState('')
   const [attendanceQr, setAttendanceQr] = useState<{ subject: string; dataUrl: string } | null>(null)
-  const qrCheckInAttempted = useRef(false)
+  const [qrFullName, setQrFullName] = useState('')
+  const [qrCheckInComplete, setQrCheckInComplete] = useState(false)
+  const qrParams = new URLSearchParams(window.location.search)
+  const qrSessionId = qrParams.get('checkin')
+  const qrClassDate = qrParams.get('date')
+  const isQrCheckIn = Boolean(
+    qrSessionId && /^[0-9a-f-]{36}$/i.test(qrSessionId)
+    && qrClassDate && /^\d{4}-\d{2}-\d{2}$/.test(qrClassDate)
+  )
 
   const activeDate = view === 'dashboard' ? dateFilter : today()
 
@@ -173,19 +181,40 @@ export default function App() {
     }
   }, [student, loadRecords])
 
-  useEffect(() => {
-    const url = new URL(window.location.href)
-    const sessionId = url.searchParams.get('checkin')
-    const classDate = url.searchParams.get('date')
-    if (!sessionId || !/^[0-9a-f-]{36}$/i.test(sessionId) || !classDate || !/^\d{4}-\d{2}-\d{2}$/.test(classDate)) return
-    if (!sessionUser || profile?.role !== 'student' || !student || qrCheckInAttempted.current) return
+  async function submitQrCheckIn(e: React.FormEvent) {
+    e.preventDefault()
+    if (!supabase || !qrSessionId || !qrClassDate) return
+    const fullName = qrFullName.trim()
+    if (!fullName) {
+      setMessage('Enter your full name as it appears in the class roster.')
+      return
+    }
 
-    qrCheckInAttempted.current = true
-    url.searchParams.delete('checkin')
-    url.searchParams.delete('date')
-    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
-    void checkIn({ id: sessionId, subject: 'the scanned class' }, classDate)
-  }, [checkIn, profile, sessionUser, student])
+    setBusy(true)
+    setMessage('')
+    try {
+      const location = await getCurrentLocation()
+      const { error } = await supabase.rpc('check_in_to_class_by_name', {
+        p_session_id: qrSessionId,
+        p_class_date: qrClassDate,
+        p_full_name: fullName,
+        p_latitude: location.coords.latitude,
+        p_longitude: location.coords.longitude
+      })
+      if (error) {
+        setMessage(error.message.includes('check_in_to_class_by_name') && error.message.toLowerCase().includes('schema cache')
+          ? 'QR name check-in is not enabled yet. Ask the administrator to run supabase/qr-attendance-check-in.sql in Supabase SQL Editor.'
+          : error.message)
+      } else {
+        setQrCheckInComplete(true)
+        setMessage(`Attendance recorded for ${fullName}.`)
+      }
+    } catch (error) {
+      setMessage(errorText(error))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function showAttendanceQr(item: Session) {
     if (dateFilter !== today()) {
@@ -314,6 +343,8 @@ export default function App() {
 
   if (!isSupabaseConfigured) return <main className="setup"><div className="setup-card"><div className="brand-icon"><img src={gtiLogo} alt="GTI logo" /></div><h1>I3-GTI Attendance</h1><p className="muted">Your online attendance application is ready for Supabase connection.</p><div className="alert"><CircleAlert size={18} /> Add your Supabase project URL and publishable/anon key in the <code>.env</code> file, then restart the app.</div><p className="small">Follow <b>SETUP.md</b> to create the database, import the student roster, configure accounts, and deploy to Vercel.</p></div></main>
 
+  if (isQrCheckIn) return <main className="login-page"><div className="login-card"><div className="brand-icon"><img src={gtiLogo} alt="GTI logo" /></div><p className="eyebrow">STUDENT ATTENDANCE</p><h1>Check in to class</h1><p className="muted">Enter your full name exactly as it appears in the class roster. Location access is required.</p><form onSubmit={submitQrCheckIn} className="form-stack"><label>Full name<input required minLength={2} maxLength={120} autoComplete="name" value={qrFullName} onChange={e => setQrFullName(e.target.value)} placeholder="Your roster name" disabled={busy || qrCheckInComplete} /></label><button className="btn primary full" disabled={busy || qrCheckInComplete}>{busy ? 'Recording attendance…' : qrCheckInComplete ? 'Attendance recorded' : 'Record attendance'}</button></form>{message && <p className={`feedback ${qrCheckInComplete ? '' : 'error'}`} role="status">{message}</p>}<p className="small center">Only check in for yourself. Name-only check-in is less secure than signing in.</p></div></main>
+
   if (!sessionUser) return <main className="login-page"><div className="login-card"><div className="brand-icon"><img src={gtiLogo} alt="GTI logo" /></div><p className="eyebrow">SEMESTER I · 2026–2027</p><h1>I3-GTI Attendance</h1><p className="muted">Sign in with your school account to continue.</p><form onSubmit={signIn} className="form-stack"><label>Email address<input type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)} placeholder="name@example.com" /></label><label>Password<input type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)} placeholder="Your password" /></label><button className="btn primary full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button></form>{message && <p className="feedback error">{message}</p>}<p className="small center">Need an account? Contact your Monitor.</p></div></main>
 
   if (!profile) return <main className="setup"><div className="setup-card"><RefreshCw className="spin" /><h2>Loading your account…</h2><p className="muted">{message || 'Checking your access permissions.'}</p><button className="btn" onClick={() => sessionUser && loadProfile(sessionUser.id)}>Try again</button></div></main>
@@ -324,8 +355,8 @@ export default function App() {
     <nav className="tabs">{profile.role === 'student' ? <button className={view === 'student' ? 'active' : ''} onClick={() => setView('student')}><CalendarDays size={16} /> My classes</button> : <button className={view === 'dashboard' ? 'active' : ''} onClick={() => setView('dashboard')}><Users size={16} /> Attendance dashboard</button>}</nav>
     {view === 'student' ? <section className="content-grid"><div className="panel main-panel"><div className="panel-heading"><div><p className="eyebrow">STUDENT PORTAL</p><h2>{student ? `Hello, ${student.full_name}` : 'Today’s classes'}</h2><p className="muted">{student ? `Student ID: ${student.student_id}` : 'View the class schedule and attendance.'}</p></div><span className="date-chip">{new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })}</span></div>
       {!student ? <div className="link-student-card"><div className="alert"><ShieldCheck size={18} /> Link this login to your student record before checking attendance.</div><form className="link-student-form" onSubmit={claimStudentAccount}><label>Student ID<input required value={claimStudentId} onChange={e => setClaimStudentId(e.target.value)} placeholder="Enter your student ID" /></label><button className="btn primary" disabled={busy}>{busy ? 'Linking…' : 'Link student account'}</button></form></div> : classes.length === 0 ? <div className="empty"><CalendarDays size={28} /><b>No classes scheduled</b><span>There are no classes today. Classes run Monday to Friday; check back on a class day.</span></div> : <div className="session-list">{classes.map(item => <article className="class-row" key={item.id}><div className="time-block"><b>{time(item.start_time)}</b><span>{time(item.end_time)}</span></div><div className="class-info"><div className="class-title">{item.subject} {item.is_extra && <span className="tag">Extra</span>}</div><p>{item.room || 'Room TBA'}{item.teacher ? ` · ${item.teacher}` : ''}</p></div>{(() => { const done = studentChecked.includes(item.id); const opens = toMin(item.start_time) - 15; const closes = toMin(item.end_time) + 30; const isToday = true; const tooEarly = isToday && nowMin < opens; const tooLate = isToday && nowMin > closes; return <button className={`btn ${done || tooEarly || tooLate ? '' : 'primary'} check-btn`} disabled={busy || done || tooEarly || tooLate} onClick={() => checkIn(item)}><CheckCircle2 size={16} /> {done ? 'Checked in' : tooEarly ? `Opens ${fmtMin(opens)}` : tooLate ? 'Closed' : 'Check in'}</button> })()}</article>)}</div>}
-    </div><aside className="side-column"><div className="panel"><h3>How to check in</h3><ol className="steps"><li>Sign in with your school account.</li><li>Scan the Monitor’s class QR code or choose a class.</li><li>Allow location access when prompted.</li><li>Check in within 800 m of campus.</li><li>Wait for the confirmation message.</li></ol></div><div className="panel info-panel"><ShieldCheck size={20} /><b>Secure attendance</b><p>Each student can check in once per class. Your check-in location and distance are saved and shared with authorized staff.</p></div></aside></section> : <section className="dashboard-content">    <div className="panel filters"><label>Attendance date<input type="date" value={dateFilter} onChange={e => { setDateFilter(e.target.value); setSessionFilter(''); setAttendanceQr(null) }} /></label><label>Class session<select value={sessionFilter} onChange={e => setSessionFilter(e.target.value)}><option value="">All class sessions</option>{classes.map(c => <option key={c.id} value={c.id}>{time(c.start_time)} · {c.subject}</option>)}</select></label><label>Search student<input value={search} onChange={e => setSearch(e.target.value)} placeholder="ID or student name" /></label><button className="btn" onClick={() => { void loadClasses(); void loadRecords() }}><RefreshCw size={16} /> Refresh</button><button className="btn" onClick={exportCsv}><Download size={16} /> Export CSV</button></div>
-      {profile.role === 'monitor' && <div className="panel"><div className="panel-heading"><div><h2>My monitor check-in</h2><p className="muted">Check in for a class from anywhere. Your location is not requested or stored.</p></div></div>{attendanceQr && <div className="attendance-qr"><div><b>Student check-in QR · {attendanceQr.subject}</b><p className="muted">Students scan this with their phone camera to open check-in.</p></div><img src={attendanceQr.dataUrl} alt={`Attendance QR code for ${attendanceQr.subject}`} /><button className="icon-btn" title="Close QR code" onClick={() => setAttendanceQr(null)}><X size={17} /></button></div>}{classes.length === 0 ? <p className="muted">No classes scheduled for this date.</p> : <div className="session-list">{classes.map(item => { const checkedIn = monitorRecords.find(r => r.session_id === item.id); const canCheckInToday = dateFilter === today(); return <article className="class-row" key={item.id}><div className="time-block"><b>{time(item.start_time)}</b><span>{time(item.end_time)}</span></div><div className="class-info"><div className="class-title">{item.subject} {item.is_extra && <span className="tag">Extra</span>}</div><p>{checkedIn ? `${checkedIn.status} · ${new Date(checkedIn.checked_in_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : item.room || 'Room TBA'}</p></div><div className="class-actions"><button className={`btn ${checkedIn || !canCheckInToday ? '' : 'primary'} check-btn`} disabled={busy || Boolean(checkedIn) || !canCheckInToday} onClick={() => void monitorCheckIn(item)}><CheckCircle2 size={16} /> {checkedIn ? 'Checked in' : canCheckInToday ? 'Check in' : 'Today only'}</button><button className="btn" disabled={busy || !canCheckInToday} onClick={() => void showAttendanceQr(item)}><QrCode size={16} /> Show QR</button></div></article> })}</div>}</div>}
+    </div><aside className="side-column"><div className="panel"><h3>How to check in</h3><ol className="steps"><li>Scan the Monitor’s class QR code.</li><li>Enter your full name exactly as it appears in the roster.</li><li>Allow location access when prompted.</li><li>Check in within 800 m of campus.</li><li>Wait for the confirmation message.</li></ol></div><div className="panel info-panel"><ShieldCheck size={20} /><b>Attendance checks</b><p>QR check-in matches your name to the roster and checks class time, location, and duplicates. A Monitor should supervise QR check-in because names alone do not verify identity.</p></div></aside></section> : <section className="dashboard-content">    <div className="panel filters"><label>Attendance date<input type="date" value={dateFilter} onChange={e => { setDateFilter(e.target.value); setSessionFilter(''); setAttendanceQr(null) }} /></label><label>Class session<select value={sessionFilter} onChange={e => setSessionFilter(e.target.value)}><option value="">All class sessions</option>{classes.map(c => <option key={c.id} value={c.id}>{time(c.start_time)} · {c.subject}</option>)}</select></label><label>Search student<input value={search} onChange={e => setSearch(e.target.value)} placeholder="ID or student name" /></label><button className="btn" onClick={() => { void loadClasses(); void loadRecords() }}><RefreshCw size={16} /> Refresh</button><button className="btn" onClick={exportCsv}><Download size={16} /> Export CSV</button></div>
+      {profile.role === 'monitor' && <div className="panel"><div className="panel-heading"><div><h2>My monitor check-in</h2><p className="muted">Check in for a class from anywhere. Your location is not requested or stored.</p></div></div>{attendanceQr && <div className="attendance-qr"><div><b>Student check-in QR · {attendanceQr.subject}</b><p className="muted">Students scan this with their phone camera and enter a roster name. Supervise check-in because names alone do not verify identity.</p></div><img src={attendanceQr.dataUrl} alt={`Attendance QR code for ${attendanceQr.subject}`} /><button className="icon-btn" title="Close QR code" onClick={() => setAttendanceQr(null)}><X size={17} /></button></div>}{classes.length === 0 ? <p className="muted">No classes scheduled for this date.</p> : <div className="session-list">{classes.map(item => { const checkedIn = monitorRecords.find(r => r.session_id === item.id); const canCheckInToday = dateFilter === today(); return <article className="class-row" key={item.id}><div className="time-block"><b>{time(item.start_time)}</b><span>{time(item.end_time)}</span></div><div className="class-info"><div className="class-title">{item.subject} {item.is_extra && <span className="tag">Extra</span>}</div><p>{checkedIn ? `${checkedIn.status} · ${new Date(checkedIn.checked_in_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : item.room || 'Room TBA'}</p></div><div className="class-actions"><button className={`btn ${checkedIn || !canCheckInToday ? '' : 'primary'} check-btn`} disabled={busy || Boolean(checkedIn) || !canCheckInToday} onClick={() => void monitorCheckIn(item)}><CheckCircle2 size={16} /> {checkedIn ? 'Checked in' : canCheckInToday ? 'Check in' : 'Today only'}</button><button className="btn" disabled={busy || !canCheckInToday} onClick={() => void showAttendanceQr(item)}><QrCode size={16} /> Show QR</button></div></article> })}</div>}</div>}
       <div className="stats-grid"><div className="stat-card"><span>Present</span><b>{counts.present}</b></div><div className="stat-card"><span>Late</span><b>{counts.late}</b></div><div className="stat-card"><span>Absent</span><b>{counts.absent}</b></div></div>
       <div className="panel"><div className="panel-heading"><div><h2>Attendance records</h2><p className="muted">{profile.role === 'monitor' ? 'Select a class to mark attendance manually; location is not required.' : `${dateFilter} · ${selectedClass?.subject || 'All class sessions'}`}</p></div><span className="role-pill">{profile.role} view</span></div><div className="table-wrap"><table><thead><tr><th>Student ID</th><th>Student name</th><th>Class</th><th>Status</th><th>Check-in time</th><th>Location</th></tr></thead><tbody>{filteredRoster.length === 0 ? <tr><td colSpan={6} className="empty-cell">No students found.</td></tr> : filteredRoster.map(st => { const r = filteredRecords.find(x => x.student_id === st.student_id); return <tr key={st.student_id}><td className="mono">{st.student_id}</td><td>{st.full_name}</td><td>{selectedClass?.subject || '—'}</td><td>{profile.role === 'monitor' && selectedClass ? <select className="status-select" value={r?.status || 'Absent'} disabled={busy} onChange={e => void setAttendance(st.student_id, e.target.value as 'Present' | 'Late' | 'Absent')}><option value="Present">Present</option><option value="Late">Late</option><option value="Absent">Absent</option></select> : <span className={`status ${r ? r.status.toLowerCase() : 'absent'}`}>{r?.status || 'Absent'}</span>}</td><td>{r ? new Date(r.checked_in_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}</td><td>{r?.check_in_distance_m != null && r.check_in_latitude != null && r.check_in_longitude != null ? <a href={`https://www.google.com/maps?q=${r.check_in_latitude},${r.check_in_longitude}`} target="_blank" rel="noreferrer">{r.check_in_distance_m} m · Map</a> : r ? 'Manual' : '—'}</td></tr> })}</tbody></table></div></div>
       {profile.role === 'monitor' && <div className="panel"><div className="panel-heading"><div><h2>Link student account</h2><p className="muted">Connect an existing login to a roster record.</p></div><Users size={20} /></div><form className="extra-form" onSubmit={linkStudentAccount}><label>Student login email<input required type="email" value={linkEmail} onChange={e => setLinkEmail(e.target.value)} placeholder="student@example.com" /></label><label>Student ID<input required value={linkStudentId} onChange={e => setLinkStudentId(e.target.value)} placeholder="e20240704" /></label><button className="btn primary" disabled={busy}>Link account</button></form></div>}
