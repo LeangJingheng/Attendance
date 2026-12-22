@@ -69,7 +69,7 @@ npm install
 npm run dev
 ```
 
-Open the local URL Vite prints (normally `http://localhost:5173`). Test with one student account and one staff account. Also test that the same student cannot check in twice and that the Monitor/Professor dashboard can see the check-in.
+Open the local URL Vite prints (normally `http://localhost:5173`). Test with one student account and one staff account. For a phone scan test, use the deployed HTTPS app: in the Monitor dashboard, select today's date and use **Show QR** on a class, then scan it with a student's phone camera. A QR created at `localhost` points back to the phone rather than your computer. The student signs in if prompted, allows location access, and is checked in through the existing 800 m campus and class-time checks. Also test that the same student cannot check in twice and that the Monitor/Professor dashboard can see the check-in.
 
 Before deployment, run:
 
@@ -102,6 +102,6 @@ The SQL policies protect database records. The public frontend key is expected t
 ## Important notes before real class use
 
 - Confirm the timetable, room names, teacher names, and roster with the class before relying on it. They were copied from the provided standalone HTML and may need corrections.
-- This first version uses email/password accounts. It does not yet include QR scanning, password reset UI, bulk account creation, or an audit log.
+- Student QR check-in uses the same sign-in, location, class-time, and duplicate-prevention checks as manual check-in. The QR code is a link to this app, not an attendance bypass. Password reset UI, bulk account creation, and an audit log are not included.
 - Check-in is available from 15 minutes before a class starts until 30 minutes after it ends. A check-in more than 30 minutes after the start is marked Late. Times are evaluated in `Asia/Phnom_Penh`.
 - Supabase free-tier limits and availability are controlled by Supabase. Back up the database regularly once real attendance is stored.
